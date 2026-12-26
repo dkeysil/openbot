@@ -1,7 +1,12 @@
 import { INPUT_LIMITS } from "@openbot/contracts/input-limits";
 import { sourceText } from "@openbot/i18n/source";
 import { app } from "electron";
-import { browserClientHints, browserHighEntropyClientHints, browserRequestUserAgent } from "./browser-identity";
+import {
+  browserClientHints,
+  browserDefaultClientHints,
+  browserHighEntropyClientHints,
+  browserRequestUserAgent,
+} from "./browser-identity";
 import { isPersistableBrowserUrl } from "./browser-state";
 
 export function normalizeBrowserUrl(input: string): string {
@@ -35,18 +40,18 @@ export function browserRequestHeaders(
     target?.protocol === "https:" ||
     (target?.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(target.hostname))
   ) {
+    const system = {
+      chromeVersion: process.versions.chrome,
+      platform: process.platform,
+      arch: process.arch,
+      systemVersion: process.getSystemVersion(),
+    };
     const requested = requestedHints
-      ? Object.entries(
-          browserHighEntropyClientHints({
-            chromeVersion: process.versions.chrome,
-            platform: process.platform,
-            arch: process.arch,
-            systemVersion: process.getSystemVersion(),
-          }),
-        ).filter(([name]) => requestedHints.has(name.toLowerCase()))
+      ? Object.entries(browserHighEntropyClientHints(system)).filter(([name]) => requestedHints.has(name.toLowerCase()))
       : [];
     for (const [name, value] of [
       ...Object.entries(browserClientHints(process.versions.chrome, process.platform)),
+      ...Object.entries(browserDefaultClientHints(system)),
       ...requested,
     ]) {
       if (!Object.keys(headers).some((candidate) => candidate.toLowerCase() === name.toLowerCase())) {
@@ -54,7 +59,46 @@ export function browserRequestHeaders(
       }
     }
   }
-  return headers;
+  return orderLikeChrome(headers);
+}
+
+const CHROME_HEADER_ORDER = [
+  "sec-ch-ua",
+  "sec-ch-ua-full-version",
+  "sec-ch-ua-full-version-list",
+  "sec-ch-ua-mobile",
+  "sec-ch-ua-model",
+  "sec-ch-ua-platform",
+  "sec-ch-ua-platform-version",
+  "sec-ch-ua-arch",
+  "sec-ch-ua-bitness",
+  "sec-ch-ua-wow64",
+  "sec-ch-ua-form-factors",
+  "upgrade-insecure-requests",
+  "user-agent",
+  "accept",
+  "sec-fetch-site",
+  "sec-fetch-mode",
+  "sec-fetch-user",
+  "sec-fetch-dest",
+  "sec-fetch-storage-access",
+  "accept-encoding",
+  "accept-language",
+  "priority",
+  "cookie",
+];
+
+function orderLikeChrome(headers: Record<string, string>): Record<string, string> {
+  const values = new Map(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]));
+  const ordered: Record<string, string> = {};
+  for (const name of CHROME_HEADER_ORDER) {
+    const value = values.get(name);
+    if (value !== undefined) ordered[name] = value;
+  }
+  for (const [name, value] of values) {
+    if (!(name in ordered)) ordered[name] = value;
+  }
+  return ordered;
 }
 
 export function preferredBrowserLanguageCodes(): string {

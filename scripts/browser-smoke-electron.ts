@@ -393,13 +393,22 @@ const server = createServer((request, response) => {
   }
   if (url.pathname === "/hints") {
     response.setHeader("content-type", "text/html; charset=utf-8");
-    response.setHeader("accept-ch", REQUESTED_HINTS.map(([header]) => header).join(", "));
+    response.setHeader("accept-ch", [...DEFAULT_HINTS, ...REQUESTED_HINTS].map(([header]) => header).join(", "));
     const requestHeaders = JSON.stringify(request.headers).replaceAll("<", "\\u003c");
     response.end(`<main></main><script>
-      navigator.userAgentData.getHighEntropyValues(${JSON.stringify(REQUESTED_HINTS.map(([, key]) => key))}).then((values) => {
+      navigator.userAgentData.getHighEntropyValues(${JSON.stringify([...DEFAULT_HINTS, ...REQUESTED_HINTS].map(([, key]) => key))}).then((values) => {
         document.querySelector("main").textContent = JSON.stringify({ requestHeaders: ${requestHeaders}, values });
       });
     </script>`);
+    return;
+  }
+  if (url.pathname === "/blocked-once") {
+    response.setHeader("content-type", "text/html; charset=utf-8");
+    if (!String(request.headers.cookie ?? "").includes("smoke_pass=1")) {
+      response.setHeader("set-cookie", "smoke_pass=1; Path=/");
+      response.statusCode = 403;
+      response.end("<main>blocked</main>");
+    } else response.end("<main>after retry</main>");
     return;
   }
   if (url.pathname === "/abort") {
@@ -780,6 +789,7 @@ const SCENARIOS = [
   "popups",
   "agent-tab-background",
   "redirect-navigation",
+  "blocked-retry",
   "stalled-open",
   "cookie-banner",
   "takeover-stuck-page",
@@ -824,6 +834,7 @@ async function main(): Promise<void> {
   const canvaLive = process.argv.includes("--canva-live");
   const framerLive = process.argv.includes("--framer-live");
   const amazonLive = process.argv.includes("--amazon-live");
+  const ebayLive = process.argv.includes("--ebay-live");
   const configuredRoot = argumentValue("--smoke-root=");
   const persistencePhase = argumentValue("--persistence-phase=");
   const persistenceOrigin = argumentValue("--persistence-origin=");
@@ -892,6 +903,7 @@ async function main(): Promise<void> {
           if (canvaLive) await runCanvaLiveProbe(browser);
           if (framerLive) await runFramerLiveProbe(browser, { x: 0, y: 0, width: 800, height: 600 });
           if (amazonLive) await runAmazonLiveProbe(browser);
+          if (ebayLive) await runEbayLiveProbe(browser);
         } else if (scenario === "popups") {
           await runPopupScenario(browser, origin);
         } else if (scenario === "agent-tab-background") {
@@ -902,6 +914,8 @@ async function main(): Promise<void> {
           await runToolBoundaryScenario(browser, origin);
         } else if (scenario === "redirect-navigation") {
           await runRedirectNavigationScenario(browser, origin);
+        } else if (scenario === "blocked-retry") {
+          await runBlockedRetryScenario(browser, origin);
         } else if (scenario === "stalled-open") {
           await runStalledOpenScenario(browser, origin);
         } else if (scenario === "typing-focus") {
@@ -2364,6 +2378,7 @@ async function main(): Promise<void> {
     process.stdout.write("BrowserHost: V2 semantics, adaptive image, iframe, upload, waits, and emulation passed.\n");
 
     await runUnlessTask("identity", () => runIdentityScenario(browser, origin));
+    if (ebayLive) await runEbayLiveProbe(browser);
     if (googleLive) await runGoogleLiveProbe(browser);
     if (xLive) await runXLiveProbe(browser);
     if (whatsappLive) await runWhatsAppLiveProbe(browser);
@@ -6222,13 +6237,16 @@ async function runIdentityScenario(browser: BrowserHost, origin: string): Promis
   process.stdout.write("BrowserHost: matching page, reload, navigation, and second-tab identity passed.\n");
 }
 
-const REQUESTED_HINTS = [
-  ["sec-ch-ua-full-version-list", "fullVersionList"],
+const DEFAULT_HINTS = [
   ["sec-ch-ua-full-version", "uaFullVersion"],
   ["sec-ch-ua-platform-version", "platformVersion"],
+  ["sec-ch-ua-model", "model"],
+] as const;
+
+const REQUESTED_HINTS = [
+  ["sec-ch-ua-full-version-list", "fullVersionList"],
   ["sec-ch-ua-arch", "architecture"],
   ["sec-ch-ua-bitness", "bitness"],
-  ["sec-ch-ua-model", "model"],
   ["sec-ch-ua-wow64", "wow64"],
   ["sec-ch-ua-form-factors", "formFactors"],
 ] as const;
@@ -6262,11 +6280,12 @@ async function runRequestedHintsProbe(browser: BrowserHost, origin: string) {
   const first = await read();
   const early = REQUESTED_HINTS.filter(([header]) => first.requestHeaders[header] !== undefined);
   if (early.length > 0) throw new Error(`Hints were sent before the site asked: ${JSON.stringify(early)}`);
+  const missingDefault = DEFAULT_HINTS.filter(([header]) => first.requestHeaders[header] === undefined);
+  if (missingDefault.length > 0)
+    throw new Error(`Default hints are missing before the site asked: ${JSON.stringify(missingDefault)}`);
   await runCauseEffect(browser.reload(tab.id));
   const second = await read();
-  const hints = REQUESTED_HINTS.filter(
-    ([header]) => process.platform !== "win32" || header !== "sec-ch-ua-platform-version",
-  );
+  const hints = [...DEFAULT_HINTS, ...REQUESTED_HINTS];
   const expected = Object.fromEntries(hints.map(([header, key]) => [header, hintHeaderValue(second.values[key])]));
   const sent = Object.fromEntries(hints.map(([header]) => [header, second.requestHeaders[header]]));
   if (JSON.stringify(sent) !== JSON.stringify(expected))
@@ -6276,11 +6295,26 @@ async function runRequestedHintsProbe(browser: BrowserHost, origin: string) {
   await runCauseEffect(browser.loadUrl(tab.id, `${origin}/hints-away`));
   const away = await read();
   const carried = REQUESTED_HINTS.filter(([header]) => away.requestHeaders[header] !== undefined);
-  if (!String(away.requestHeaders.host).startsWith("localhost") || carried.length > 0)
-    throw new Error(`A redirect carried hints to a different origin: ${JSON.stringify(carried)}`);
+  const missingDefaultAway = DEFAULT_HINTS.filter(([header]) => away.requestHeaders[header] === undefined);
+  if (!String(away.requestHeaders.host).startsWith("localhost") || carried.length > 0 || missingDefaultAway.length > 0)
+    throw new Error(
+      `A redirect carried hints to a different origin: ${JSON.stringify(carried)}, missing ${JSON.stringify(missingDefaultAway)}`,
+    );
   await runCauseEffect(browser.close(tab.id));
   process.stdout.write("BrowserHost: requested client hints match the page.\n");
   return sent;
+}
+
+async function runBlockedRetryScenario(browser: BrowserHost, origin: string): Promise<void> {
+  const tab = await runCauseEffect(browser.open(`${origin}/blocked-once`, "smoke-thread"));
+  try {
+    await waitFor(
+      async () => (await runCauseEffect(browser.snapshot(tab.id))).text.includes("after retry"),
+      "the blocked page to load again",
+    );
+  } finally {
+    await runCauseEffect(browser.close(tab.id));
+  }
 }
 
 async function checkBrowserIdentity(browser: BrowserHost, tabId: string): Promise<DynamicRecord> {
@@ -6377,6 +6411,28 @@ async function runAmazonLiveProbe(browser: BrowserHost): Promise<void> {
     process.stdout.write("BrowserHost: Amazon product evaluation passed.\n");
   } finally {
     await runCauseEffect(browser.close(tab.id));
+  }
+}
+
+async function runEbayLiveProbe(browser: BrowserHost): Promise<void> {
+  const { tab, contents } = await openTabWithContents(
+    browser,
+    "https://www.ebay.co.uk/sch/i.html?_nkw=rtx+4090",
+    "smoke-thread",
+    "smoke-bot",
+  );
+  let last = "";
+  try {
+    await waitForLive(async () => {
+      last = String(await contents.executeJavaScript("document.body.innerText", true));
+      return !last.includes("SORRY") && /rtx 4090/i.test(last);
+    }, "the eBay results after the blocked first visit");
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const history = contents.navigationHistory.getAllEntries().map((entry) => entry.url);
+    throw new Error(
+      `${message}: tab ${tab.id} at ${contents.getURL()} history ${JSON.stringify(history)} page ${JSON.stringify(last.slice(0, 200))}`,
+    );
   }
 }
 

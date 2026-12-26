@@ -34,6 +34,21 @@ export function browserClientHints(chromeVersion: string, platform: NodeJS.Platf
   };
 }
 
+export function browserDefaultClientHints(system: BrowserHintSystem): Record<string, string> {
+  return {
+    "Sec-CH-UA-Full-Version": `"${system.chromeVersion}"`,
+    "Sec-CH-UA-Model": '""',
+    "Sec-CH-UA-Platform-Version": platformVersion(system),
+  };
+}
+
+function platformVersion(system: BrowserHintSystem): string {
+  const numbers = /^(\d+)(?:\.(\d+))?(?:\.(\d+))?/u.exec(system.systemVersion);
+  if (system.platform === "linux") return '""';
+  if (numbers && system.platform === "darwin") return `"${numbers[1]}.${numbers[2] ?? 0}.${numbers[3] ?? 0}"`;
+  return '""';
+}
+
 export interface BrowserHintSystem {
   chromeVersion: string;
   platform: NodeJS.Platform;
@@ -54,11 +69,7 @@ export function browserHighEntropyClientHints(system: BrowserHintSystem): Record
     hints["Sec-CH-UA-Arch"] = `"${arch}"`;
     hints["Sec-CH-UA-Bitness"] = '"64"';
   }
-  const numbers = /^(\d+)(?:\.(\d+))?(?:\.(\d+))?/u.exec(system.systemVersion);
-  if (system.platform === "linux") hints["Sec-CH-UA-Platform-Version"] = '""';
-  else if (numbers && system.platform === "darwin") {
-    hints["Sec-CH-UA-Platform-Version"] = `"${numbers[1]}.${numbers[2] ?? 0}.${numbers[3] ?? 0}"`;
-  }
+  hints["Sec-CH-UA-Platform-Version"] = platformVersion(system);
   return hints;
 }
 

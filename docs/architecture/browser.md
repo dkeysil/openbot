@@ -194,10 +194,12 @@ Electron provides native `navigator.userAgentData` but no client-hint request he
 loopback HTTP, the host supplies the brand list, desktop flag, and platform hints. The brand list must
 be the same as `navigator.userAgentData.brands`, with the GREASE brand and its order (Chromium
 chooses both from the major version). Cloudflare rejects a request whose brands differ from the page.
-It preserves hints supplied by Chromium. As Chrome does, it adds a high-entropy hint (full version,
-platform version, architecture, bitness, model, form factor) only after the response of a page load
-of that origin asks for it with `Accept-CH`, and only on requests from a page of that origin. Each
-value is the one that `getHighEntropyValues()` gives the page. The record is in memory, so the first
+It preserves hints supplied by Chromium. Like Chrome, it sends the full version, model, and
+platform-version hints on every request; the architecture, bitness, form factor, and full version
+list hints follow only after the response of a page load of that origin asks for them with
+`Accept-CH`, and only on requests from a page of that origin. Each value is the one that
+`getHighEntropyValues()` gives the page. The request headers are also ordered and lowercased as
+Chromium orders them, because Akamai (eBay, Vinted) fingerprints the order. The record is in memory, so the first
 load after a restart is as a first visit. Windows sends no platform version: the page reads a
 contract version that the host cannot compute. The focused check is
 `bun run test:browser --scenario=identity`; add `--google-live` for the Google identifier check.
@@ -222,15 +224,11 @@ reads as native code. Its `setPrototypeOf` trap throws `Cyclic __proto__ value` 
 does, because V8 stops that check at a Proxy and bot checks find a Proxy that way. CDP calls do not
 turn on the `Runtime` domain: while it is on, Chromium formats each console argument for DevTools,
 and DataDome and other bot checks see that from the page (`Error.prepareStackTrace` runs). On a
-Linux server with no GPU, WebGL runs on SwiftShader, which bot checks read as headless Chrome. There,
-the WebGL vendor and renderer names in each tab are those of a common Intel laptop GPU, or on ARM64
-those of a Raspberry Pi GPU, so that they agree with the architecture hint. The preload gives the
-page function the host CPU (`process.arch`) as its argument. The rendering, the limits and the
-extensions stay those of SwiftShader. The preload does not run in a
-worker, so WebGL on an `OffscreenCanvas` in a worker still names SwiftShader. A computer with a GPU
-keeps its real names. The check is `bun scripts/browser-fingerprint-e2e.ts`; on Linux it uses the server GPU
-switches, so CI checks the SwiftShader case. It also builds a copy of the preload with `process.arch`
-set to `arm64` and checks the ARM64 names. Its report is
+Linux server with no GPU, WebGL runs on SwiftShader. The tab keeps those names, also the limits and
+the extensions of SwiftShader, because a faked Intel GPU name with SwiftShader limits does not agree
+with what a page measures and bot checks compare both. A computer with a GPU keeps its real names
+too, as Chrome does. The check is `bun scripts/browser-fingerprint-e2e.ts`; on Linux it uses the
+server GPU switches, so CI checks the SwiftShader case. Its report is
 `.openbot-build/browser-fingerprint-e2e/report.json`.
 Website popups are adopted into managed `WebContentsView` tabs through Electron's window creation
 hook. Native guests retain their opener, request body, and the browser session of the opener. Local tab and
@@ -298,6 +296,11 @@ stops the script of the current page. The site stores the refusal in the profile
 later tab on that site in the same profile shows no banner either. Banners in frames (for example
 Sourcepoint) are not handled. `bun run test:browser --scenario=cookie-banner` covers it and writes
 `.openbot-build/browser-cookie-banner.json`.
+A main-frame response with status 403 is loaded again, up to twice, 600 ms apart, at the same
+address. Akamai sets its `bm_s` cookie on such a page and lets the next request through, so a site
+that blocks a first, cold visit (eBay, Vinted) works after the retry, as it does after a person
+presses reload. The count is per tab and address, and a response that is not 403 clears it. A
+retried navigation gets a new document, so the page and its snapshots are the ones of the retry.
 
 Each snapshot also looks for a bot check (`browser-challenge.ts`). It reads the DOM of the main frame
 in an isolated world: vendor markers of the interstitial page (Cloudflare, DataDome, PerimeterX,
